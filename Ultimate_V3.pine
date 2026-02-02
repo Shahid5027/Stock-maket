@@ -1,0 +1,268 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
+// Ultimate V3 - Fixed Visibility for Light Mode
+// Includes: Pivot Trend [ChartPrime], ZLEMA [Morty], Predicta Futures V4, Smart Money [GainzAlgo]
+
+//@version=6
+indicator('Ultimate V3 [Gemini]', overlay = true, max_boxes_count=500, max_lines_count=500, max_labels_count=500)
+
+// ============================================================================
+// 1. PIVOT TREND [ChartPrime]
+// ============================================================================
+group_pt = '1. Pivot Trend'
+pt_left_bars = input.int(10, 'Left Bars', group = group_pt)
+pt_right_bars = input.int(10, 'Right Bars', group = group_pt)
+pt_offset_val = input.float(2, 'Offset', step = 0.01, group = group_pt)
+
+var float pt_phy = na
+var float pt_ply = na
+
+pt_atr = ta.atr(200)
+
+pt_high = ta.pivothigh(high + pt_atr * pt_offset_val, pt_left_bars, pt_right_bars)
+pt_low = ta.pivotlow(low - pt_atr * pt_offset_val, pt_left_bars, pt_right_bars)
+
+if not na(pt_high)
+    pt_phy := pt_high
+
+if not na(pt_low)
+    pt_ply := pt_low
+
+// Trend 
+pt_upperBand = pt_phy
+pt_lowerBand = pt_ply
+
+pt_trend = 0
+pt_TrendVal = 0.0
+pt_prevTrend = nz(pt_trend[1])
+pt_prevLowerBand = nz(pt_lowerBand[1])
+pt_prevUpperBand = nz(pt_upperBand[1])
+
+if not na(pt_upperBand) and not na(pt_lowerBand)
+    if pt_trend[1] == 1 // Was Up
+        pt_trend := close < pt_lowerBand ? -1 : 1
+    else
+        pt_trend := close > pt_upperBand ? 1 : -1
+
+pt_TrendVal := pt_trend == 1 ? pt_lowerBand : pt_upperBand
+
+// Visualization Pivot Trend
+pt_color = pt_trend == 1 ? color.blue : color.red
+plot(pt_trend < 0 ? pt_TrendVal : na, 'PT Up Trend', color = pt_color, style = plot.style_linebr)
+plot(pt_trend < 0 ? na : pt_TrendVal, 'PT Down Trend', color = pt_color, style = plot.style_linebr)
+
+// PT Signals (Internal for Confluence)
+pt_is_buy = pt_trend == 1
+pt_is_sell = pt_trend == -1
+
+// ============================================================================
+// 2. ZLEMA w/ Kalman Filter [Morty] (Upgraded to v6)
+// ============================================================================
+group_zl = '2. ZLEMA Settings'
+zl_src_input = input.source(hlc3, title="Source", group=group_zl)
+zl_use_kalman = input.string("ON", title="Kalman Filter", options=["ON", "OFF"], group=group_zl)
+zl_period1 = input.int(8, "Period fast", minval=1, group=group_zl)
+zl_period2 = input.int(21, "Period medium", minval=1, group=group_zl)
+zl_period3 = input.int(55, "Period slow", minval=1, group=group_zl)
+zl_show_cross = input.bool(true, title="Show Cross", group=group_zl)
+
+f_zlema(src, period) =>
+    lag = math.round((period - 1) / 2)
+    ema_data = src + (src - src[lag])
+    ta.ema(ema_data, period)
+
+f_kalman_filter(src) =>
+    var float value1 = 0.0
+    var float value2 = 0.0
+    var float value3 = 0.0
+    
+    value1 := 0.2 * (src - src[1]) + 0.8 * nz(value1[1])
+    value2 := 0.1 * (ta.tr) + 0.8 * nz(value2[1])
+    lambda = math.abs(value1 / value2)
+    alpha = (-math.pow(lambda, 2) + math.sqrt(math.pow(lambda, 4) + 16 * math.pow(lambda, 2)))/8
+    
+    value3 := alpha * src + (1 - alpha) * nz(value3[1])
+    value3
+
+zl_src = zl_use_kalman == "ON" ? f_kalman_filter(zl_src_input) : zl_src_input
+
+zl_ma1 = f_zlema(zl_src, zl_period1)
+zl_ma2 = f_zlema(zl_src, zl_period2)
+zl_ma3 = f_zlema(zl_src, zl_period3)
+
+plot(zl_ma1, "ZLEMA Fast", color=color.orange, linewidth=1)
+plot(zl_ma2, "ZLEMA Med", color=color.aqua, linewidth=1)
+plot(zl_ma3, "ZLEMA Slow", color=color.gray, linewidth=1)
+
+zl_buy = ta.crossover(zl_ma1, zl_ma2)
+zl_sell = ta.crossunder(zl_ma1, zl_ma2)
+
+plotshape(zl_show_cross and zl_buy, style=shape.triangleup, location=location.belowbar, color=color.orange, size=size.tiny, title="ZLEMA Buy")
+plotshape(zl_show_cross and zl_sell, style=shape.triangledown, location=location.abovebar, color=color.aqua, size=size.tiny, title="ZLEMA Sell")
+
+// ============================================================================
+// 3. PREDICTA FUTURES V4
+// ============================================================================
+group_pred = "3. Predicta Settings"
+pred_atrLength = input.int(14, "ATR Period", group=group_pred)
+pred_stFactor = input.float(3.0, "Trend Factor", group=group_pred)
+pred_stPeriod = input.int(10, "Trend ATR Period", group=group_pred)
+pred_minConfluence = input.int(5, "Min Confluence", group=group_pred)
+pred_showTable = input.bool(true, "Show Table", group=group_pred)
+
+// Custom Supertrend
+pred_trendAtr = ta.atr(pred_stPeriod)
+pred_hl2 = (high + low) / 2
+pred_upRaw = pred_hl2 + (pred_stFactor * pred_trendAtr)
+pred_dnRaw = pred_hl2 - (pred_stFactor * pred_trendAtr)
+
+var float pred_up = na
+var float pred_dn = na
+var int pred_dir = 1
+
+pred_prevUp = nz(pred_up[1], pred_upRaw)
+pred_prevDn = nz(pred_dn[1], pred_dnRaw)
+pred_prevDir = nz(pred_dir[1], 1)
+
+pred_dn := close[1] > pred_prevDn ? math.max(pred_dnRaw, pred_prevDn) : pred_dnRaw
+pred_up := close[1] < pred_prevUp ? math.min(pred_upRaw, pred_prevUp) : pred_upRaw
+
+if pred_prevDir == -1
+    pred_dir := close < pred_dn ? 1 : -1
+else
+    pred_dir := close > pred_up ? -1 : 1
+
+pred_isUptrend = pred_dir == -1
+pred_isDowntrend = pred_dir == 1
+
+// Volume Delta
+pred_candleRange = high - low
+pred_buyVol = pred_candleRange > 0 ? volume * (close - low) / pred_candleRange : volume * 0.5
+pred_sellVol = pred_candleRange > 0 ? volume * (high - close) / pred_candleRange : volume * 0.5
+pred_volDelta = pred_buyVol - pred_sellVol
+pred_deltaEma = ta.ema(pred_volDelta, 10)
+pred_deltaBull = pred_volDelta > 0
+pred_deltaBear = pred_volDelta < 0
+
+// Indicators
+pred_ema8 = ta.ema(close, 8)
+pred_ema21 = ta.ema(close, 21)
+pred_rsi = ta.rsi(close, 14)
+[pred_macd, pred_sig, pred_hist] = ta.macd(close, 12, 26, 9)
+
+// 8-Point Confluence Calc (Simplified for Ultimate V1)
+pred_confLong = 0
+pred_confLong += pred_isUptrend ? 1 : 0
+pred_confLong += pred_ema8 > pred_ema21 ? 1 : 0
+pred_confLong += pred_macd > pred_sig ? 1 : 0
+pred_confLong += pred_rsi > 50 ? 1 : 0
+pred_confLong += pred_deltaBull ? 1 : 0
+
+pred_confShort = 0
+pred_confShort += pred_isDowntrend ? 1 : 0
+pred_confShort += pred_ema8 < pred_ema21 ? 1 : 0
+pred_confShort += pred_macd < pred_sig ? 1 : 0
+pred_confShort += pred_rsi < 50 ? 1 : 0
+pred_confShort += pred_deltaBear ? 1 : 0
+
+// Predicta Perfect Signals
+pred_longPerfect = pred_isUptrend and pred_confLong >= 4 and pred_deltaBull
+pred_shortPerfect = pred_isDowntrend and pred_confShort >= 4 and pred_deltaBear
+
+// Predicta Table (Top Right)
+var table pred_table = table.new(position.top_right, 2, 6, bgcolor=color.new(#131722, 0))
+if barstate.islast and pred_showTable
+    table.cell(pred_table, 0, 0, "PREDICTA V4", text_color=color.yellow, bgcolor=color.black)
+    table.cell(pred_table, 0, 1, "Trend", text_color=color.white)
+    table.cell(pred_table, 1, 1, pred_isUptrend ? "BULL" : "BEAR", text_color=pred_isUptrend ? color.green : color.red)
+    table.cell(pred_table, 0, 2, "Confluence", text_color=color.white)
+    table.cell(pred_table, 1, 2, str.tostring(math.max(pred_confLong, pred_confShort)) + "/5", text_color=color.white)
+    table.cell(pred_table, 0, 3, "Delta", text_color=color.white)
+    table.cell(pred_table, 1, 3, pred_volDelta > 0 ? "POS" : "NEG", text_color=pred_volDelta > 0 ? color.green : color.red)
+
+// ============================================================================
+// 4. SMART MONEY STRUCTURE [GainzAlgo]
+// ============================================================================
+group_sm = "4. Smart Money Settings"
+sm_len = input.int(5, "Pivot Length", group=group_sm)
+sm_show_table = input.bool(true, "Show SM Table", group=group_sm)
+
+sm_ph = ta.pivothigh(high, sm_len, sm_len)
+sm_pl = ta.pivotlow(low, sm_len, sm_len)
+
+var float sm_last_high = na
+var float sm_last_low = na
+if not na(sm_ph)
+    sm_last_high := sm_ph
+if not na(sm_pl)
+    sm_last_low := sm_pl
+
+sm_choch_buy = ta.crossover(high, sm_last_low) and close > open
+sm_choch_sell = ta.crossunder(low, sm_last_high) and close < open
+sm_bos_buy = ta.crossover(high, sm_last_high[1]) and high > sm_last_high[1]
+sm_bos_sell = ta.crossunder(low, sm_last_low[1]) and low < sm_last_low[1]
+
+// SM Trend Calculation
+[sm_ema15, sm_vwap15] = request.security(syminfo.tickerid, "15", [ta.ema(close, 20), ta.vwap(hlc3)])
+[sm_ema1H, sm_vwap1H] = request.security(syminfo.tickerid, "60", [ta.ema(close, 20), ta.vwap(hlc3)])
+[sm_ema4H, sm_vwap4H] = request.security(syminfo.tickerid, "240", [ta.ema(close, 20), ta.vwap(hlc3)])
+
+sm_t15 = close > sm_ema15 ? 1 : -1
+sm_t1H = close > sm_ema1H ? 1 : -1
+sm_t4H = close > sm_ema4H ? 1 : -1
+sm_score = sm_t15 + sm_t1H + sm_t4H // Max 3, Min -3
+
+// SM Table (BOTTOM RIGHT to avoid overlap)
+var table sm_table = table.new(position.bottom_right, 2, 5, bgcolor=color.new(#0A0E27, 20))
+if barstate.islast and sm_show_table
+    table.cell(sm_table, 0, 0, "SMART MONEY", text_color=color.aqua, bgcolor=color.black)
+    table.cell(sm_table, 0, 1, "15M Trend", text_color=color.white)
+    table.cell(sm_table, 1, 1, sm_t15 == 1 ? "▲" : "▼", text_color=sm_t15 == 1 ? color.green : color.red)
+    table.cell(sm_table, 0, 2, "1H Trend", text_color=color.white)
+    table.cell(sm_table, 1, 2, sm_t1H == 1 ? "▲" : "▼", text_color=sm_t1H == 1 ? color.green : color.red)
+    table.cell(sm_table, 0, 3, "4H Trend", text_color=color.white)
+    table.cell(sm_table, 1, 3, sm_t4H == 1 ? "▲" : "▼", text_color=sm_t4H == 1 ? color.green : color.red)
+
+// Drawing SM Structures (Simplification applied here)
+if sm_choch_buy
+    label.new(bar_index, low, "Buy", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+if sm_choch_sell
+    label.new(bar_index, high, "Sell", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+
+// ============================================================================
+// 5. ULTIMATE CONFLUENCE (The Master Signal)
+// ============================================================================
+group_ult = "💎 ULTIMATE V3 MASTER"
+ult_enable = input.bool(true, "Show Ultimate Signals", group=group_ult)
+
+// Voting System
+// 1. Pivot Trend Vote
+vote_pt = pt_trend // 1 or -1
+
+// 2. ZLEMA Vote (Fast > Slow = 1)
+vote_zl = zl_ma1 > zl_ma2 ? 1 : -1
+
+// 3. Predicta Vote (Supertrend Dir)
+vote_pred = pred_dir == -1 ? 1 : -1 // Predicta uses -1 for uptrend in var logic
+
+// 4. Smart Money Vote (Score > 0 = 1)
+vote_sm = sm_score > 0 ? 1 : -1
+
+// Sum Votes
+total_vote = vote_pt + vote_zl + vote_pred + vote_sm
+// Max possible = 4, Min = -4. 
+// If total_vote >= 2, it means at least 3 indicators are bullish (3 - 1 = 2)
+// If total_vote <= -2, it means at least 3 indicators are bearish
+
+ult_buy = total_vote >= 2
+ult_sell = total_vote <= -2
+
+// Filter Repainting/Spam: Only show on change or crossover
+ult_buy_sig = ult_buy and not ult_buy[1]
+ult_sell_sig = ult_sell and not ult_sell[1]
+
+// FIX: Changed textcolor to specific colors so they show on White background
+plotshape(ult_enable and ult_buy_sig, "ULTIMATE BUY", shape.diamond, location.belowbar, color.new(color.lime, 0), size=size.normal, text="💎 STRONG BUY", textcolor=color.green)
+plotshape(ult_enable and ult_sell_sig, "ULTIMATE SELL", shape.diamond, location.abovebar, color.new(color.fuchsia, 0), size=size.normal, text="💎 STRONG SELL", textcolor=color.red)
+
+// Background color for consensus
+bgcolor(ult_enable and ult_buy ? color.new(color.green, 95) : ult_enable and ult_sell ? color.new(color.red, 95) : na)
